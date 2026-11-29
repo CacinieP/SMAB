@@ -2,7 +2,7 @@
 
 > v0.2.0: `--repeats` aggregates repeated runs with mean, stddev and pass^k, and a new `smab probe` measures what the serving stack actually supports before you blame the model.
 >
-> 中文说明见 [README.md](README.md)。本文件是英文版，内容与中文版保持同步。
+> [Chinese README](README.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
@@ -139,6 +139,8 @@ The JSON keeps full traces, tool outputs, stop reasons, endpoint usage and per-d
 
 `overall` is the mean of the case's declared dimensions, 0–1. `success` is true only when every tested dimension is perfect, so it exposes single-point breaks in long chains far better than a lenient average.
 
+**Recovery scoring limitation.** In a controlled test of `recover_001`, the first assistant turn issued two weather lookups. The first timed out and the second succeeded. The scorer awarded full recovery credit even though both calls had already been issued before the model saw the timeout. The [reproduction and proposed strict checks (issue #9)](https://github.com/CacinieP/SMAB/issues/9#recovery-scoring-example) explain how to check the turn order.
+
 If per-step accuracy is `p`, the ceiling for a length-`h` trajectory is roughly `p^h`. Read `by_horizon`; do not compare single-step selection accuracy alone.
 
 ## Baselines (measured 2026-08-31)
@@ -176,6 +178,25 @@ Three readings:
 - **recovery is the universal weak spot**: recovery trails other dimensions by 10–30pp across the table; the h3+ horizon segment shows cliffs (e.g. Qwen3.5-9B h2 92.4% → h3+ 43.8%).
 
 > The numbers above are single-pass temp=0 observations; for production usability measure pass^k with `--repeats`.
+
+## Local on-device batch (2026-11-06, models up to 3B)
+
+These runs used local llama.cpp or MNN runtimes on 28 core episodes at temperature 0. The columns give overall scores (%) for prompt-only JSON (A), JSON with constrained decoding (B), and native tool calls (C). Within a cell, scores follow the order of precisions in the second column. [Run commands and saved traces](docs/evidence/local-edge-2026-11-06/).
+
+| Model | Precision | A: JSON | B: constrained JSON | C: native |
+|---|---|---:|---:|---:|
+| Qwen3.5-2B | Q8_0 / BF16 | 74.4 / 72.6 | 77.0 / 75.8 | 89.9 / 89.9 |
+| MiniCPM5-2B | Q8_0 / F16 | 44.5 / 43.7 | 78.9 / 80.3 | **94.6** / **96.7** |
+| LFM2.5-2.6B | Q8_0 / F16 | 29.3 / 29.3 | 29.3 / 29.3 | 91.6 / 93.5 |
+| LFM2.5-1.2B-Instruct | Q8_0 / F16 | 37.3 / 37.3 | 39.9 / 39.9 | 81.0 / 81.2 |
+| MiniCPM5-1B | Q8_0 / F16 | 35.3 / 35.8 | 34.7 / 36.2 | 83.8 / 84.7 |
+| Qwen3.5-0.8B | Q8_0 / BF16 | 32.5 / 31.0 | 29.7 / 29.7 | 83.8 / 81.5 |
+| LFM2.5-350M | Q8_0 / F16 | 30.3 / 29.9 | 43.1 / 41.5 | 72.6 / 73.5 |
+| LFM2.5-230M | Q8_0 / F16 | 29.3 / 29.3 | 33.5 / 38.9 | 65.9 / 70.0 |
+| MNN-Pocket-0.3B (MNN INT4 / GGUF Q8 / F16) | INT4 / Q8 / F16 | 29.2 / 30.1 / 30.4 | unsupported / 28.1 / 28.4 | unsupported |
+| MiniCPM-V-4.7-1B (October baseline) | Q8_0 / F16 | 35.8 / 35.1 | 40.9 / 40.9 | 86.4 / 83.8 |
+
+Tool-call format had a larger effect than precision in these runs. At Q8_0, LFM2.5-2.6B scored 29.3% with prompt-only JSON and 91.6% with native tool calls. On prompt-only JSON, Qwen3.5-2B scored 74.4% and MiniCPM5-2B scored 44.5%. MiniCPM5-2B led the native column at both tested precisions. Across paired Q8_0 and F16/BF16 runs, the scores differed by at most five percentage points, usually by two or less. MNN-Pocket-0.3B had no native parser in the tested setup and scored about 29–30% with prompt-only JSON. These results favor testing the intended tool-call format before choosing a precision for deployment.
 
 ## Local on-device batch (2026-11-16, two MiniCPM models at F16, repeats=3)
 
