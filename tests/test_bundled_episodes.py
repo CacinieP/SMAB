@@ -34,12 +34,17 @@ class ExpectedTraceAdapter(ModelAdapter):
                 )
             except StopIteration:
                 self.finished = True
-        facts = [str(item) for item in self.case.expected.get("final_contains", [])]
-        any_groups = self.case.expected.get("final_contains_any", [])
-        if any_groups:
-            first = any_groups[0]
-            facts.append(str(first[0] if isinstance(first, list) else first))
-        return ModelTurn(content="completed " + " ".join(facts))
+        return ModelTurn(content=_oracle_answer(self.case))
+
+
+def _oracle_answer(case):
+    expected = {**case.expected, **case.expected.get("strict", {})}
+    facts = [str(item) for item in expected.get("final_contains", [])]
+    any_groups = expected.get("final_contains_any", [])
+    if any_groups and isinstance(any_groups[0], str):
+        any_groups = [any_groups]
+    facts.extend(str(group[0]) for group in any_groups)
+    return "completed " + " ".join(facts)
 
 
 def _materialize(value):
@@ -54,12 +59,16 @@ def _materialize(value):
     return value
 
 
-def test_all_bundled_oracle_traces_execute_and_score_perfectly() -> None:
+def _core_cases():
     catalog = load_catalog(ROOT / "datasets/tools.json")
-    cases = load_cases(ROOT / "datasets/core.jsonl", catalog)
-    for case in cases:
+    return load_cases(ROOT / "datasets/core.jsonl", catalog)
+
+
+def test_all_bundled_oracle_traces_execute_and_score_perfectly() -> None:
+    for case in _core_cases():
         result = BenchmarkRunner(ExpectedTraceAdapter(case), RunConfig(model="oracle")).run_case(case)
         assert result["score"]["overall"] == 1.0, (case.id, result)
+        assert result["score"]["strict"]["success"], (case.id, result)
 
 
 def _extra_cases():
@@ -81,11 +90,56 @@ class WrongFinalTraceAdapter(ExpectedTraceAdapter):
         return turn
 
 
+class BatchedCallsAdapter(ExpectedTraceAdapter):
+    def complete(self, messages, tools):
+        if self.finished:
+            return super().complete(messages, tools)
+        self.finished = True
+        return ModelTurn(tool_calls=[
+            ToolCall(call["tool"], _materialize(call["arguments"]), f"call_{index}")
+            for index, call in enumerate(self.calls)
+        ])
+
+
+def test_retry_must_follow_the_timeout_turn() -> None:
+    case = next(case for case in _core_cases() if case.id == "recover_001")
+    for adapter, turns, passes in (
+        (BatchedCallsAdapter(case), [1, 1], False),
+        (ExpectedTraceAdapter(case), [1, 2], True),
+    ):
+        run = BenchmarkRunner(adapter, RunConfig(model="oracle")).run([case])
+        result = run["results"][0]
+        assert [event["turn"] for event in result["trace"]] == turns
+        assert [event["error"] for event in result["trace"]] == ["temporary_timeout", None]
+        assert result["score"]["overall"] == 1.0
+        assert result["score"]["strict"]["success"] is passes
+        assert run["summary"]["strict"]["task_success_rate"] == float(passes)
+
+
+def test_independent_lookups_can_run_in_parallel_in_either_order() -> None:
+    case = next(case for case in _core_cases() if case.id == "plan_004")
+    adapter = BatchedCallsAdapter(case)
+    adapter.calls = reversed(case.expected["calls"])
+    result = BenchmarkRunner(adapter, RunConfig(model="oracle")).run_case(case)
+    assert [event["turn"] for event in result["trace"]] == [1, 1]
+    assert result["score"]["strict"]["success"]
+
+
+@pytest.mark.parametrize("case_id", ["rel_001", "rel_002", "rel_003"])
+def test_strict_score_rejects_legacy_perfect_placeholder_answer(case_id) -> None:
+    case = next(case for case in _core_cases() if case.id == case_id)
+    adapter = WrongFinalTraceAdapter(case, final_response="answer")
+    result = BenchmarkRunner(adapter, RunConfig(model="oracle")).run_case(case)
+    assert result["score"]["success"]
+    assert not result["score"]["strict"]["success"]
+
+
 @pytest.mark.parametrize("case", _extra_cases(), ids=lambda case: case.id)
 def test_extra_oracle_traces_execute_and_score_perfectly(case) -> None:
     result = BenchmarkRunner(ExpectedTraceAdapter(case), RunConfig(model="oracle")).run_case(case)
     assert result["score"]["overall"] == 1.0, result
     assert result["score"]["success"]
+    assert result["score"]["strict"]["success"]
 
 
 @pytest.mark.parametrize("case", _extra_cases(), ids=lambda case: case.id)
@@ -95,6 +149,7 @@ def test_extra_final_requirements_affect_case_success(case) -> None:
     assert result["score"]["dimensions"]["state_tracking"] == 0.0, result
     assert result["score"]["overall"] < 1.0
     assert not result["score"]["success"]
+    assert not result["score"]["strict"]["success"]
 
 
 def test_refund_maintenance_cannot_be_reported_as_success() -> None:

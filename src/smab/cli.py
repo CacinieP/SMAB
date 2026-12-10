@@ -11,6 +11,7 @@ from .adapters import OpenAICompatibleAdapter
 from .dataset import DatasetError, dataset_summary, load_cases, load_catalog
 from .probe import ProbeConfig, probe_endpoint, render_probe_markdown
 from .report import render_console_summary, render_markdown
+from .rescore import read_run, rescore_run
 from .runner import BenchmarkRunner, RunConfig, aggregate_runs, write_run
 
 
@@ -44,9 +45,16 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--output", default="runs/latest.json")
     run.add_argument("--report", help="Optional Markdown report path")
 
-    report = subparsers.add_parser("report", help="Render a Markdown report from a JSON run")
+    report = subparsers.add_parser("report", help="Render a Markdown report from a recorded run")
     report.add_argument("run_file")
     report.add_argument("--output")
+
+    rescore = subparsers.add_parser("rescore", help="Score recorded traces offline and keep legacy scores")
+    rescore.add_argument("run_file", help="Recorded JSON or gzip-compressed JSON run")
+    rescore.add_argument("--dataset", default="datasets/core.jsonl")
+    rescore.add_argument("--tools", default="datasets/tools.json")
+    rescore.add_argument("--output", help="Optional output path for the rescored JSON run")
+    rescore.add_argument("--report", help="Optional Markdown report path")
 
     probe = subparsers.add_parser(
         "probe",
@@ -77,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
             return _report(args)
         if args.command == "probe":
             return _probe(args)
+        if args.command == "rescore":
+            return _rescore(args)
         catalog = load_catalog(args.tools)
         cases = load_cases(
             args.dataset,
@@ -140,7 +150,7 @@ def _run(args: argparse.Namespace, cases: list[Any]) -> int:
 
 
 def _report(args: argparse.Namespace) -> int:
-    run = json.loads(Path(args.run_file).read_text(encoding="utf-8"))
+    run = read_run(args.run_file)
     report = render_markdown(run)
     if args.output:
         output = Path(args.output)
@@ -149,6 +159,29 @@ def _report(args: argparse.Namespace) -> int:
         print(f"report_file={output}")
     else:
         print(report, end="")
+    return 0
+
+
+def _rescore(args: argparse.Namespace) -> int:
+    paths = [Path(path).resolve() for path in (args.run_file, args.output, args.report) if path]
+    if len(paths) != len(set(paths)):
+        raise ValueError("recorded run, rescored JSON, and Markdown report must use distinct paths")
+    if args.output and Path(args.output).suffix == ".gz":
+        raise ValueError("--output writes uncompressed JSON and cannot use a .gz suffix")
+
+    cases = load_cases(args.dataset, load_catalog(args.tools))
+    run = rescore_run(read_run(args.run_file), cases)
+    print(render_console_summary(run))
+    if "strict" not in run["summary"]:
+        print("No recorded cases were eligible for strict task scoring.")
+    if args.output:
+        write_run(run, args.output)
+        print(f"run_file={args.output}")
+    if args.report:
+        output = Path(args.report)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(render_markdown(run), encoding="utf-8")
+        print(f"report_file={args.report}")
     return 0
 
 

@@ -34,7 +34,13 @@
     "sequence": ["get_weather", "get_weather"],
     "recovery": {"tool": "get_weather", "min_calls": 2},
     "final_contains": ["29"],
-    "max_calls": 2
+    "max_calls": 2,
+    "strict": {
+      "calls": [
+        {"error": "temporary_timeout"},
+        {"output": {"condition": "多云", "high_c": 29}, "after": [0]}
+      ]
+    }
   },
   "dimensions": ["arguments", "planning", "recovery", "state_tracking", "stopping"],
   "tags": ["lang:zh", "retry", "transient_error"]
@@ -85,6 +91,22 @@
 ```
 
 matcher 同时作用于 fixture 规则和 argument 评分。不要对订单号、收件人、金额或用户要求原样保留的标题使用宽松 matcher。
+
+## 严格任务通过率
+
+`expected.strict` 为该题启用 `strict-v1`。评分同时检查正常结束、最终答案事实、调用次数与停止约束，以及工具调用匹配。每个 `expected.calls` 必须匹配一条不同的实际调用，且每条实际调用都必须以当轮暴露的名称提出。
+
+| 字段 | 含义 |
+|---|---|
+| `strict.calls` | 与 `expected.calls` 按索引对应的结果和依赖规则。省略时，每条调用都必须成功且有非空结果。 |
+| `strict.calls[].output` | 工具成功且记录的结果等于指定 JSON 值。可显式使用 `null`。 |
+| `strict.calls[].error` | 工具必须返回指定的 fixture 错误。 |
+| `strict.calls[].after` | 该调用的模型轮次必须晚于列表中每个依赖。索引从 0 开始，引用前面的 `expected.calls`。省略时允许同轮或不同顺序。 |
+| `strict.final_contains`、`strict.final_contains_any` | 覆盖同名的原有答案条件，省略则沿用。至少需要一条最终答案条件。 |
+
+上例要求第二次查询在模型收到首次超时后发出。两次查询同轮发出时，即便最终答案正确，也无法通过严格检查。独立的并行调用不需要声明依赖。
+
+答案条件检查可复现的字面事实。数值条件按独立数字比较，文本条件忽略大小写和空白。旧七维分和满分率采用原有口径。未配置严格条件的题目不计入严格通过率。参见 [公开轨迹复算](STRICT_SCORING.md)。
 
 ## Authoring rules
 

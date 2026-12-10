@@ -9,7 +9,7 @@ import pytest
 
 from smab.dataset import load_cases, load_catalog
 from smab.kaggle import ProxyResponseError, build_tool, run_episode, run_suite
-from test_bundled_episodes import _materialize, ExpectedTraceAdapter
+from test_bundled_episodes import _materialize, _oracle_answer, ExpectedTraceAdapter
 from smab.runner import BenchmarkRunner, RunConfig
 
 ROOT = Path(__file__).parents[1]
@@ -24,18 +24,18 @@ class OracleLLM:
         by_name = {tool.__name__: tool for tool in tools}
         for call in self.case.expected.get("calls", []):
             by_name[call["tool"]](**_materialize(call.get("arguments", {})))
-        return "completed " + " ".join(
-            map(str, self.case.expected.get("final_contains", []))) + " " + " ".join(
-            str(group[0] if isinstance(group, list) else group)
-            for group in self.case.expected.get("final_contains_any", [])[:1])
+        return _oracle_answer(self.case)
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
 def test_oracle_scoring_matches_repository_harness(case):
     actual = run_episode(OracleLLM(case), case, lambda _: nullcontext())
     reference = BenchmarkRunner(ExpectedTraceAdapter(case), RunConfig(model="oracle")).run_case(case)
+    if any(rule.get("after") for rule in case.expected["strict"].get("calls", [])):
+        assert "strict" not in actual["score"]
+        reference["score"].pop("strict")
     assert actual["score"] == reference["score"]
-    assert [e["arguments"] for e in actual["trace"]] == [e["arguments"] for e in reference["trace"]]
+    assert actual["trace"] == reference["trace"]
 
 
 def test_optional_arguments_remain_omitted_and_extras_are_rejected():

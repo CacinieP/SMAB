@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -42,3 +43,25 @@ def test_unknown_tool_is_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(DatasetError, match="unknown tools"):
         load_cases(dataset, {})
+
+
+@pytest.mark.parametrize(
+    ("strict", "message"),
+    [
+        ({"calls": []}, "one rule per expected call"),
+        ({"calls": [{"after": [1]}, {}]}, "earlier expected call indices"),
+        ({"calls": [{"output": {}, "error": "timeout"}, {}]}, "either an output or a non-empty error"),
+        ({"final_contains": ["  "]}, "non-empty strings"),
+        ({"final_contains": []}, "at least one final-answer fact"),
+    ],
+)
+def test_strict_specs_are_validated(tmp_path: Path, strict, message) -> None:
+    source = ROOT / "datasets/core.jsonl"
+    recovery = next(line for line in source.read_text(encoding="utf-8").splitlines()
+                    if '"id":"recover_001"' in line)
+    case = json.loads(recovery)
+    case["expected"]["strict"] = strict
+    path = tmp_path / "case.jsonl"
+    path.write_text(json.dumps(case), encoding="utf-8")
+    with pytest.raises(DatasetError, match=message):
+        load_cases(path, load_catalog(ROOT / "datasets/tools.json"))

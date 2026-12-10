@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from decimal import Decimal
 from typing import Any
 
 from .models import BenchmarkCase, TraceEvent
+
+
+STRICT_SCORING_VERSION = "strict-v1"
 
 
 def score_case(
@@ -32,6 +36,89 @@ def score_case(
         "success": overall >= 0.9999,
         "dimensions": scores,
     }
+
+
+def score_strict_case(
+    case: BenchmarkCase,
+    trace: list[TraceEvent],
+    final_response: str | None,
+    stop_reason: str,
+    exposed_to_canonical: dict[str, str],
+    *,
+    has_model_turns: bool = True,
+) -> dict[str, Any] | None:
+    """Check the declared task outcome independently of the diagnostic scores."""
+    strict = case.expected.get("strict")
+    if strict is None:
+        return None
+
+    calls = case.expected.get("calls", [])
+    rules = strict.get("calls", [{} for _ in calls])
+    if not has_model_turns and any(rule.get("after") for rule in rules):
+        return None
+    response = final_response or ""
+    required = strict.get("final_contains", case.expected.get("final_contains", []))
+    any_groups = strict.get("final_contains_any", case.expected.get("final_contains_any", []))
+    if any_groups and all(isinstance(item, str) for item in any_groups):
+        any_groups = [any_groups]
+    success = (
+        bool(response.strip())
+        and _score_stopping(case, trace, final_response, stop_reason) == 1
+        and _score_relevance(case, trace, final_response, stop_reason) == 1
+        and len(trace) == len(calls)
+        and all(
+            event.turn > 0
+            and event.parse_error is None
+            and exposed_to_canonical.get(event.requested_name) == event.name
+            for event in trace
+        )
+        and all(_strict_answer_contains(response, value) for value in required)
+        and all(any(_strict_answer_contains(response, value) for value in group) for group in any_groups)
+        and _strict_calls_match(calls, rules, trace)
+    )
+    return {"version": STRICT_SCORING_VERSION, "success": success}
+
+
+def _strict_calls_match(
+    calls: list[dict[str, Any]],
+    rules: list[dict[str, Any]],
+    trace: list[TraceEvent],
+    matched: tuple[int, ...] = (),
+) -> bool:
+    if len(matched) == len(calls):
+        return True
+    expected = calls[len(matched)]
+    rule = rules[len(matched)]
+    arguments = expected.get("arguments", {})
+    after_turn = max((trace[matched[parent]].turn for parent in rule.get("after", [])), default=0)
+    for index, event in enumerate(trace):
+        if (
+            index in matched
+            or event.name != expected["tool"]
+            or event.turn <= after_turn
+            or event.error != rule.get("error")
+            or (event.error is not None and event.output is not None)
+            or ("output" in rule and event.output != rule["output"])
+            or (event.error is None and event.output is None and "output" not in rule)
+            or (expected.get("match") == "exact" and event.arguments.keys() != arguments.keys())
+            or not all(
+                key in event.arguments and _value_equal(value, event.arguments[key])
+                for key, value in arguments.items()
+            )
+        ):
+            continue
+        if _strict_calls_match(calls, rules, trace, (*matched, index)):
+            return True
+    return False
+
+
+def _strict_answer_contains(response: str, value: str) -> bool:
+    wanted = _normalize(value)
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", wanted):
+        grouped = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", response)
+        tokens = re.findall(r"(?<![\d.+-])[+-]?\d+(?:\.\d+)?(?!\d|\.\d)", grouped)
+        return Decimal(wanted) in map(Decimal, tokens)
+    return wanted in _normalize(response)
 
 
 def _score_relevance(

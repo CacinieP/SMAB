@@ -1,7 +1,7 @@
 import pytest
 
 from smab.models import BenchmarkCase, TraceEvent
-from smab.scoring import score_case
+from smab.scoring import score_case, score_strict_case
 
 
 def make_case(**expected):
@@ -58,3 +58,40 @@ def test_argument_matchers_accept_controlled_aliases_and_query_text() -> None:
     case.dimensions = ["arguments"]
     trace = [TraceEvent(1, "lookup", "lookup", {"city": "Shanghai", "query": "2026 release process"})]
     assert score_case(case, trace, "done", "completed")["overall"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("tool_output", "tool_error", "answer", "success"),
+    [
+        ({"high_c": 29}, None, "High: 29.0 C", True),
+        ({"high_c": 29}, None, "High: 290 C", False),
+        ({"high_c": 29}, None, "High: -29 C", False),
+        ({"high_c": 19}, None, "High: 29 C", False),
+        (None, "temporary_timeout", "High: 29 C", False),
+    ],
+)
+def test_strict_score_checks_fixture_result_and_numeric_final_fact(
+    tool_output, tool_error, answer, success,
+) -> None:
+    case = make_case(
+        calls=[{"tool": "lookup", "arguments": {"city": "Shanghai"}}],
+        final_contains=["29"],
+        strict={"calls": [{"output": {"high_c": 29}}]},
+    )
+    event = TraceEvent(1, "lookup", "lookup", {"city": "Shanghai"}, output=tool_output, error=tool_error)
+    strict = score_strict_case(case, [event], answer, "completed", {"lookup": "lookup"})
+    assert strict == {"version": "strict-v1", "success": success}
+
+
+def test_strict_score_checks_declared_terminal_error() -> None:
+    case = make_case(
+        calls=[{"tool": "lookup"}],
+        stop_after_error="lookup",
+        final_contains=["permission"],
+        strict={"calls": [{"error": "permission_denied"}]},
+    )
+    expected = TraceEvent(1, "lookup", "lookup", {}, error="permission_denied")
+    timeout = TraceEvent(1, "lookup", "lookup", {}, error="temporary_timeout")
+    for event, success in ((expected, True), (timeout, False)):
+        result = score_strict_case(case, [event], "No permission", "completed", {"lookup": "lookup"})
+        assert result == {"version": "strict-v1", "success": success}
