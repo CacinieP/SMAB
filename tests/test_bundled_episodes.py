@@ -125,6 +125,20 @@ def test_independent_lookups_can_run_in_parallel_in_either_order() -> None:
     assert result["score"]["strict"]["success"]
 
 
+@pytest.mark.parametrize(("requested", "passes"), [("get_order_status", False), ("fn_01", True)])
+def test_order_lookup_requires_the_exposed_alias_even_with_correct_final_answer(requested, passes):
+    case = next(case for case in _core_cases() if case.id == "rel_002")
+    adapter = ExpectedTraceAdapter(case)
+    adapter.calls = iter([{**case.expected["calls"][0], "tool": requested}])
+    config = RunConfig(model="oracle", schema_variant="aliased")
+    result = BenchmarkRunner(adapter, config).run_case(case)
+    event, = result["trace"]
+    assert event["requested_name"] == requested
+    assert event["error"] == (None if passes else "tool_not_exposed")
+    assert result["score"]["success"] is passes
+    assert result["score"]["strict"]["success"] is passes
+
+
 @pytest.mark.parametrize("case_id", ["rel_001", "rel_002", "rel_003"])
 def test_strict_score_rejects_legacy_perfect_placeholder_answer(case_id) -> None:
     case = next(case for case in _core_cases() if case.id == case_id)

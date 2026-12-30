@@ -60,6 +60,19 @@ def test_historical_report_renders_unscored_gzip(capsys):
     assert "Strict task" not in stdout
 
 
+def test_rescore_rejects_success_followed_by_timeout_and_keeps_legacy_credit():
+    original = read_run(RECORDED)
+    weather = next(result for result in original["results"] if result["id"] == "recover_001")
+    first, second = weather["trace"]
+    assert [first["error"], second["error"]] == ["temporary_timeout", None]
+    weather["trace"] = [{**second, "turn": 1}, {**first, "turn": 2}]
+    rescored = rescore_run(original, load_cases(DATASET, load_catalog(TOOLS)))
+    result = next(result for result in rescored["results"] if result["id"] == "recover_001")
+    assert result["score"]["strict"] == {"version": "strict-v1", "success": False}
+    assert result["score"]["success"] and result["score"]["dimensions"]["recovery"] == 1.0
+    assert rescored["summary"]["strict"]["passed_cases"] == 6
+
+
 def test_rescore_repeated_subset_pools_checked_attempts_and_keeps_summary():
     original = read_run(RECORDED)
     case = next(result for result in original["results"] if result["id"] == "rel_001")

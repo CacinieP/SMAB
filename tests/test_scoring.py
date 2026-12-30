@@ -95,3 +95,61 @@ def test_strict_score_checks_declared_terminal_error() -> None:
     for event, success in ((expected, True), (timeout, False)):
         result = score_strict_case(case, [event], "No permission", "completed", {"lookup": "lookup"})
         assert result == {"version": "strict-v1", "success": success}
+
+
+@pytest.mark.parametrize(
+    ("first_turn", "second_turn", "success_first", "passes"),
+    [(1, 2, False, True), (1, 1, False, False), (1, 2, True, False), (2, 1, True, False)],
+)
+def test_recovery_requires_a_retry_after_the_error_even_without_after_rules(
+    first_turn, second_turn, success_first, passes,
+) -> None:
+    case = make_case(
+        calls=[{"tool": "lookup"}, {"tool": "lookup"}],
+        recovery={"tool": "lookup", "min_calls": 2},
+        final_contains=["OK"],
+        strict={"calls": [{"error": "timeout"}, {"output": "OK"}]},
+    )
+    case.dimensions = ["recovery"]
+    outcomes = [{"error": "timeout"}, {"output": "OK"}]
+    if success_first:
+        outcomes.reverse()
+    trace = [
+        TraceEvent(first_turn, "lookup", "lookup", {}, **outcomes[0]),
+        TraceEvent(second_turn, "lookup", "lookup", {}, **outcomes[1]),
+    ]
+    assert score_case(case, trace, "OK", "completed")["success"]
+    args = case, trace, "OK", "completed", {"lookup": "lookup"}
+    assert score_strict_case(*args)["success"] is passes
+    assert score_strict_case(*args, has_model_turns=False) is None
+
+
+def test_strict_dependencies_reject_out_of_order_trace_even_with_valid_turn_labels() -> None:
+    case = make_case(
+        calls=[{"tool": "lookup"}, {"tool": "act"}],
+        final_contains=["OK"],
+        strict={"calls": [{"output": 3}, {"output": "OK", "after": [0]}]},
+    )
+    trace = [
+        TraceEvent(2, "act", "act", {}, output="OK"),
+        TraceEvent(1, "lookup", "lookup", {}, output=3),
+    ]
+    exposed = {"lookup": "lookup", "act": "act"}
+    assert not score_strict_case(case, trace, "OK", "completed", exposed)["success"]
+
+
+@pytest.mark.parametrize(("retry_query", "passes"), [("blue", False), ("green", True)])
+def test_changed_arguments_must_apply_to_the_retry_after_the_last_error(retry_query, passes):
+    case = make_case(
+        calls=[{"tool": "lookup"}] * 3,
+        recovery={"tool": "lookup", "min_calls": 3, "changed_arguments": True},
+        final_contains=["OK"],
+        strict={"calls": [{"error": "empty"}, {"error": "empty"}, {"output": "OK"}]},
+    )
+    trace = [
+        TraceEvent(1, "lookup", "lookup", {"query": "red"}, error="empty"),
+        TraceEvent(2, "lookup", "lookup", {"query": "blue"}, error="empty"),
+        TraceEvent(3, "lookup", "lookup", {"query": retry_query}, output="OK"),
+    ]
+    score = score_strict_case(case, trace, "OK", "completed", {"lookup": "lookup"})
+    assert score["success"] is passes

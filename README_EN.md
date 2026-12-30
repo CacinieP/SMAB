@@ -139,7 +139,7 @@ The JSON keeps full traces, tool outputs, stop reasons, endpoint usage and per-d
 
 `overall` is the mean of the case's declared dimensions, 0–1. `success` is true only when every tested dimension is perfect, so it exposes single-point breaks in long chains far better than a lenient average.
 
-**Recovery scoring limitation.** In a controlled test of `recover_001`, the first assistant turn issued two weather lookups. The first timed out and the second succeeded. The scorer awarded full recovery credit even though both calls had already been issued before the model saw the timeout. The [reproduction and proposed strict checks (issue #9)](https://github.com/CacinieP/SMAB/issues/9#recovery-scoring-example) explain how to check the turn order.
+**Strict task success.** Reports keep the `legacy-v0.2.0` dimension scores and perfect-case rate alongside `summary.strict.task_success_rate` (`strict-v1`). For `recover_001`, only a successful retry in a later turn after the timeout counts. Two requests in one turn or success followed by timeout can still earn legacy full credit, but both yield `score.strict.success=false`. Use `smab rescore <run-file>` to [compare both versions on public recordings](docs/STRICT_SCORING.md).
 
 If per-step accuracy is `p`, the ceiling for a length-`h` trajectory is roughly `p^h`. Read `by_horizon`; do not compare single-step selection accuracy alone.
 

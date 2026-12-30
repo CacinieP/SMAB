@@ -54,7 +54,8 @@ def score_strict_case(
 
     calls = case.expected.get("calls", [])
     rules = strict.get("calls", [{} for _ in calls])
-    if not has_model_turns and any(rule.get("after") for rule in rules):
+    recovery = case.expected.get("recovery")
+    if not has_model_turns and (recovery or any(rule.get("after") for rule in rules)):
         return None
     response = final_response or ""
     required = strict.get("final_contains", case.expected.get("final_contains", []))
@@ -67,16 +68,32 @@ def score_strict_case(
         and _score_relevance(case, trace, final_response, stop_reason) == 1
         and len(trace) == len(calls)
         and all(
-            event.turn > 0
+            type(event.turn) is int
+            and event.turn >= (trace[index - 1].turn if index else 1)
             and event.parse_error is None
             and exposed_to_canonical.get(event.requested_name) == event.name
-            for event in trace
+            for index, event in enumerate(trace)
         )
+        and (not recovery or _strict_recovery_matches(recovery, trace))
         and all(_strict_answer_contains(response, value) for value in required)
         and all(any(_strict_answer_contains(response, value) for value in group) for group in any_groups)
         and _strict_calls_match(calls, rules, trace)
     )
     return {"version": STRICT_SCORING_VERSION, "success": success}
+
+
+def _strict_recovery_matches(spec: dict[str, Any], trace: list[TraceEvent]) -> bool:
+    """The last failure must be resolved in a later model turn, even without explicit after rules."""
+    attempts = [event for event in trace if event.name == spec["tool"]]
+    if len(attempts) < spec.get("min_calls", 2):
+        return False
+    last_error = next((event for event in reversed(attempts) if event.error is not None), None)
+    retry = attempts[-1]
+    return (
+        last_error is not None
+        and retry.turn > last_error.turn
+        and (not spec.get("changed_arguments") or retry.arguments != last_error.arguments)
+    )
 
 
 def _strict_calls_match(

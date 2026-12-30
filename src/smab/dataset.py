@@ -144,9 +144,7 @@ def _validate_strict(expected: dict[str, Any], calls: list[Any], prefix: str) ->
         for call in calls
     ):
         raise DatasetError(f"{prefix}: strict scoring requires well-formed expected.calls")
-    if "calls" not in strict:
-        return
-    rules = strict["calls"]
+    rules = strict.get("calls", [{} for _ in calls])
     if not isinstance(rules, list) or len(rules) != len(calls):
         raise DatasetError(f"{prefix}: expected.strict.calls must have one rule per expected call")
     for index, rule in enumerate(rules):
@@ -162,6 +160,18 @@ def _validate_strict(expected: dict[str, Any], calls: list[Any], prefix: str) ->
             type(parent) is int and 0 <= parent < index for parent in dependencies
         ):
             raise DatasetError(f"{location}.after must refer to earlier expected call indices")
+    if "recovery" in expected:
+        recovery = expected["recovery"]
+        if not isinstance(recovery, dict) or not isinstance(recovery.get("tool"), str):
+            raise DatasetError(f"{prefix}: strict recovery requires a tool")
+        attempts = [rule for call, rule in zip(calls, rules) if call["tool"] == recovery["tool"]]
+        minimum = recovery.get("min_calls", 2)
+        if type(minimum) is not int or not 2 <= minimum <= len(attempts):
+            raise DatasetError(f"{prefix}: recovery.min_calls must be between 2 and the tool's call count")
+        if not isinstance(recovery.get("changed_arguments", False), bool):
+            raise DatasetError(f"{prefix}: recovery.changed_arguments must be a boolean")
+        if not any("error" in rule for rule in attempts) or all("error" in rule for rule in attempts):
+            raise DatasetError(f"{prefix}: strict recovery requires an expected error and a success")
 
 
 def _is_fact_list(value: Any) -> bool:

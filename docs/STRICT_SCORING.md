@@ -12,6 +12,19 @@ the evidence used for strict scoring. A declared dependency requires a later tur
 For `recover_001`, the retry must come after the assistant turn that issued the
 timed-out call. A requested tool name must match the schema exposed to that case.
 
+The following `recover_001` checks hold the arguments and correct final answer fixed.
+
+| Turn 1 | Turn 2 | Legacy perfect case | Strict task success |
+|---|---|---|---|
+| Timeout | Success | Pass | Pass |
+| Timeout and success | — | Pass | Fail |
+| Success | Timeout | Pass | Fail |
+
+The strict scorer reads events in recorded order. An explicit `expected.recovery`
+requires the tool to finish successfully in a later turn than its last error,
+even if an author omits a call-level `after` rule. A required argument change is
+checked against that last failed attempt. Independent lookups can share a turn.
+
 ## Compare the same public traces
 
 The two public MiniCPM5-2B Q8 recordings contain 28 cases each, all covered by strict

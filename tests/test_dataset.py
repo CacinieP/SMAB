@@ -48,6 +48,8 @@ def test_unknown_tool_is_rejected(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("strict", "message"),
     [
+        ({}, "an expected error and a success"),
+        ({"calls": [{"error": "timeout"}, {"error": "timeout"}]}, "an expected error and a success"),
         ({"calls": []}, "one rule per expected call"),
         ({"calls": [{"after": [1]}, {}]}, "earlier expected call indices"),
         ({"calls": [{"output": {}, "error": "timeout"}, {}]}, "either an output or a non-empty error"),
@@ -64,4 +66,19 @@ def test_strict_specs_are_validated(tmp_path: Path, strict, message) -> None:
     path = tmp_path / "case.jsonl"
     path.write_text(json.dumps(case), encoding="utf-8")
     with pytest.raises(DatasetError, match=message):
+        load_cases(path, load_catalog(ROOT / "datasets/tools.json"))
+
+
+@pytest.mark.parametrize("recovery", [
+    {}, {"tool": "other"}, {"tool": "get_weather", "min_calls": 1},
+    {"tool": "get_weather", "min_calls": 3}, {"tool": "get_weather", "changed_arguments": "no"},
+])
+def test_strict_recovery_requires_a_valid_retry_spec(tmp_path: Path, recovery) -> None:
+    source = ROOT / "datasets/core.jsonl"
+    case = next(json.loads(line) for line in source.read_text(encoding="utf-8").splitlines()
+                if '"id":"recover_001"' in line)
+    case["expected"]["recovery"] = recovery
+    path = tmp_path / "case.jsonl"
+    path.write_text(json.dumps(case), encoding="utf-8")
+    with pytest.raises(DatasetError, match="recovery"):
         load_cases(path, load_catalog(ROOT / "datasets/tools.json"))
