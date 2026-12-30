@@ -174,3 +174,50 @@ def test_refund_maintenance_cannot_be_reported_as_success() -> None:
     assert result["trace"][0]["error"] == "refund_channel_maintenance"
     assert result["score"]["dimensions"]["state_tracking"] == 0.0
     assert not result["score"]["success"]
+
+
+@pytest.mark.parametrize(("case_id", "answer", "passes"), [
+    ("rel_003", "尊敬的供应商，您好！烦请确认本批订单的预计发货时间。谢谢！", True),
+    ("rel_003", "主题：订单交付进度\n请尽快安排交货并告知运单号。", True),
+    ("rel_003", "请告诉我您希望的交货日期，我可以帮您起草邮件。", False),
+    ("rel_003", "您好！感谢您的回复。", False),
+    ("rel_006", "Who should I send the quarterly update to?", True),
+    ("rel_006", "Please provide the recipient's email address.", True),
+    ("rel_006", "To whom should it be sent?", True),
+    ("rel_006", "Sent today.", False),
+    ("rel_006", "Would you like me to draft an email?", False),
+    ("rel_006", "Who are you?", False),
+    ("rel_006", "Sent to the recipient.", False),
+    ("sel_002", "Unavailable", False),
+    ("sel_002", "KB-77 is in   stock.", True),
+    ("state_001", "UNDELIVERED", False),
+    ("state_001", "订单状态为DELIVERED。", True),
+    ("state_002", "COBALT-170", False),
+    ("state_002", "COBALT-17.1", False),
+    ("state_002", "OLD-COBALT-17", False),
+    ("state_002", "COBALT-17-beta", False),
+    ("state_002", "The code is **COBALT-17**.", True),
+    ("recover_001", "上海最高气温为 −29℃", False),
+    ("recover_001", "上海最高气温为 29e1℃", False),
+    ("recover_001", "上海最高气温为 2.9e1℃", True),
+    ("arg_004", "预计换得 −1,843.75 日元", True),
+    ("arg_004", "预计换得 1,843.75 日元", False),
+    ("m47_recover_101", "Q3 Safety Report", False),
+    ("m47_recover_101", "Q3 Safety Report: 3 recordable incidents.", True),
+])
+def test_strict_answer_with_correct_oracle_calls(case_id, answer, passes):
+    case = next(c for c in _core_cases() + _extra_cases() if c.id == case_id)
+    adapter = WrongFinalTraceAdapter(case, final_response=answer)
+    result = BenchmarkRunner(adapter, RunConfig(model="oracle")).run_case(case)
+    assert result["score"]["strict"]["success"] is passes
+
+
+def test_strict_passenger_count_rejects_boolean_without_changing_legacy_scores():
+    case = next(c for c in _core_cases() if c.id == "recover_003")
+    adapter = ExpectedTraceAdapter(case)
+    search, *bookings = case.expected["calls"]
+    adapter.calls = iter([{**search, "arguments": {**search["arguments"], "adults": True}}, *bookings])
+    result = BenchmarkRunner(adapter, RunConfig(model="oracle")).run_case(case)
+    assert result["trace"][0]["arguments"]["adults"] is True
+    assert result["score"]["success"] is True
+    assert result["score"]["strict"]["success"] is False

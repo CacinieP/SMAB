@@ -153,3 +153,35 @@ def test_changed_arguments_must_apply_to_the_retry_after_the_last_error(retry_qu
     ]
     score = score_strict_case(case, trace, "OK", "completed", {"lookup": "lookup"})
     assert score["success"] is passes
+
+
+@pytest.mark.parametrize(("expected", "actual", "passes"), [
+    (True, 1, False),
+    (False, 0.0, False),
+    (1, True, False),
+    (0.0, False, False),
+    ([{"value": True}], [{"value": 1}], False),
+    ({"value": [[0]]}, {"value": [[False]]}, False),
+    ({"value": [False]}, {"value": [False]}, True),
+    ({"value": [1.0]}, {"value": [1]}, True),
+])
+@pytest.mark.parametrize("location", ["argument", "one_of", "output"])
+def test_strict_json_values_keep_booleans_distinct_from_numbers(location, expected, actual, passes):
+    argument = {"$one_of": [expected]} if location == "one_of" else expected
+    case = make_case(
+        calls=[{"tool": "lookup", "arguments": {"value": argument}}],
+        final_contains=["ok"],
+        strict={"calls": [{"output": expected}]},
+    )
+    event = TraceEvent(1, "lookup", "lookup",
+                       {"value": expected if location == "output" else actual},
+                       output=actual if location == "output" else expected)
+    score = score_strict_case(case, [event], "ok", "completed", {"lookup": "lookup"})
+    assert score["success"] is passes
+
+
+def test_oversized_exponent_does_not_abort_strict_scoring():
+    case = make_case(should_call=False, final_contains=["29"], strict={})
+    invalid = "29e" + "9" * 50
+    assert not score_strict_case(case, [], invalid, "completed", {})["success"]
+    assert score_strict_case(case, [], invalid + " then 29°C", "completed", {})["success"]

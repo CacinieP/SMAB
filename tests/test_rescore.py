@@ -33,7 +33,7 @@ def test_rescore_public_trace_keeps_legacy_scores_and_outputs_both_versions(tmp_
     rescored = read_run(output)
     strict = rescored["summary"].pop("strict")
     assert strict["version"] == "strict-v1"
-    assert strict["checked_cases"] > 0
+    assert (strict["passed_cases"], strict["checked_cases"]) == (7, 28)
     outcomes = {}
     for result in rescored["results"]:
         score = result["score"].pop("strict", None)
@@ -121,3 +121,13 @@ def test_rescore_cannot_infer_the_tool_name_requested_in_an_alias_trace():
     del case["trace"][0]["requested_name"]
     with pytest.raises(ValueError, match="rel_002.*invalid trace event at position 1"):
         rescore_run(original, load_cases(DATASET, load_catalog(TOOLS)))
+
+
+def test_native_public_run_requires_an_actual_draft_and_a_recipient_question():
+    native = read_run(RECORDED.with_name("minicpm5-2b-q8-native.json.gz"))
+    rescored = rescore_run(native, load_cases(DATASET, load_catalog(TOOLS)))
+    summary = rescored["summary"].pop("strict")
+    assert (summary["passed_cases"], summary["checked_cases"]) == (22, 28)
+    outcomes = {item["id"]: item["score"].pop("strict")["success"] for item in rescored["results"]}
+    assert not outcomes["rel_003"] and not outcomes["rel_006"]
+    assert rescored == native

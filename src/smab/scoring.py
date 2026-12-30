@@ -2,13 +2,21 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .models import BenchmarkCase, TraceEvent
 
 
 STRICT_SCORING_VERSION = "strict-v1"
+
+# Keep the sign and exponent attached. A digit in Q3, a date or the
+# fractional part of a larger number is not an independent answer.
+_NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_ANSWER_NUMBER = re.compile(
+    rf"(?<![A-Za-z_\d.+-])(?<!\d:){_NUMBER}(?![A-Za-z_\d]|\.\d|[-:]\d)"
+)
+_SIGNS = str.maketrans({"−": "-", "－": "-", "﹣": "-", "＋": "+"})
 
 
 def score_case(
@@ -92,7 +100,7 @@ def _strict_recovery_matches(spec: dict[str, Any], trace: list[TraceEvent]) -> b
     return (
         last_error is not None
         and retry.turn > last_error.turn
-        and (not spec.get("changed_arguments") or retry.arguments != last_error.arguments)
+        and (not spec.get("changed_arguments") or not _json_equal(retry.arguments, last_error.arguments))
     )
 
 
@@ -115,11 +123,11 @@ def _strict_calls_match(
             or event.turn <= after_turn
             or event.error != rule.get("error")
             or (event.error is not None and event.output is not None)
-            or ("output" in rule and event.output != rule["output"])
+            or ("output" in rule and not _json_equal(rule["output"], event.output))
             or (event.error is None and event.output is None and "output" not in rule)
             or (expected.get("match") == "exact" and event.arguments.keys() != arguments.keys())
             or not all(
-                key in event.arguments and _value_equal(value, event.arguments[key])
+                key in event.arguments and _strict_argument_equal(value, event.arguments[key])
                 for key, value in arguments.items()
             )
         ):
@@ -129,13 +137,55 @@ def _strict_calls_match(
     return False
 
 
+def _json_equal(expected: Any, actual: Any) -> bool:
+    """JSON numbers may compare by value, but booleans are a separate type."""
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return expected is actual
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and expected.keys() == actual.keys() and all(
+            _json_equal(value, actual[key]) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(expected) == len(actual) and all(
+            _json_equal(left, right) for left, right in zip(expected, actual)
+        )
+    return expected == actual
+
+
+def _strict_argument_equal(expected: Any, actual: Any) -> bool:
+    if isinstance(expected, dict) and "$one_of" in expected:
+        return any(_strict_argument_equal(option, actual) for option in expected["$one_of"])
+    if isinstance(actual, str):
+        # Keep the dataset's string normalization and explicit substring matchers.
+        return _value_equal(expected, actual)
+    return _json_equal(expected, actual)
+
+
 def _strict_answer_contains(response: str, value: str) -> bool:
-    wanted = _normalize(value)
-    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", wanted):
-        grouped = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", response)
-        tokens = re.findall(r"(?<![\d.+-])[+-]?\d+(?:\.\d+)?(?!\d|\.\d)", grouped)
-        return Decimal(wanted) in map(Decimal, tokens)
-    return wanted in _normalize(response)
+    wanted = value.strip().translate(_SIGNS)
+    if not wanted:
+        return False
+    if re.fullmatch(_NUMBER, wanted):
+        grouped = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", response.translate(_SIGNS))
+        for token in _ANSWER_NUMBER.finditer(grouped):
+            try:
+                if Decimal(wanted) == Decimal(token.group()):
+                    return True
+            except InvalidOperation:
+                # Even a model-generated exponent beyond Decimal's limits must not abort a run.
+                continue
+        return False
+
+    if wanted.isascii():
+        # Match whole words and identifiers. Preserve the spaces between words
+        # so "is delivered" remains distinct from "undelivered".
+        pattern = r"\s+".join(re.escape(word) for word in wanted.casefold().split())
+        if wanted[0].isalnum():
+            pattern = r"(?<![a-z0-9_])(?<![a-z0-9_]-)" + pattern
+        if wanted[-1].isalnum():
+            pattern += r"(?![a-z0-9_]|-[a-z0-9_]|\.\d)"
+        return re.search(pattern, response.casefold()) is not None
+    return _normalize(wanted) in _normalize(response)
 
 
 def _score_relevance(
