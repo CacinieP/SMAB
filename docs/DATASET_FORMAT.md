@@ -34,7 +34,13 @@
     "sequence": ["get_weather", "get_weather"],
     "recovery": {"tool": "get_weather", "min_calls": 2},
     "final_contains": ["29"],
-    "max_calls": 2
+    "max_calls": 2,
+    "strict": {
+      "calls": [
+        {"error": "temporary_timeout"},
+        {"output": {"condition": "多云", "high_c": 29}, "after": [0]}
+      ]
+    }
   },
   "dimensions": ["arguments", "planning", "recovery", "state_tracking", "stopping"],
   "tags": ["lang:zh", "retry", "transient_error"]
@@ -85,6 +91,28 @@
 ```
 
 matcher 同时作用于 fixture 规则和 argument 评分。不要对订单号、收件人、金额或用户要求原样保留的标题使用宽松 matcher。
+
+## 严格任务通过率
+
+`expected.strict` 为该题启用 `strict-v1`。评分同时检查正常结束、最终答案事实、调用次数与停止约束，以及工具调用匹配。每个 `expected.calls` 必须匹配一条不同的实际调用，且每条实际调用都必须以当轮暴露的名称提出。
+
+| 字段 | 含义 |
+|---|---|
+| `strict.calls` | 与 `expected.calls` 按索引对应的结果和依赖规则。省略时，每条调用都必须成功且有非空结果。 |
+| `strict.calls[].output` | 工具成功且记录的结果等于指定 JSON 值。可显式使用 `null`。 |
+| `strict.calls[].error` | 工具必须返回指定的 fixture 错误。 |
+| `strict.calls[].after` | 该调用的模型轮次必须晚于列表中每个依赖。索引从 0 开始，引用前面的 `expected.calls`。省略时独立调用允许同轮或不同顺序。 |
+| `strict.final_contains`、`strict.final_contains_any` | 覆盖同名的原有答案条件，省略则沿用。至少需要一条最终答案条件。 |
+
+轨迹中的轮号必须是非递减的正整数。声明 `expected.recovery` 后，即使省略 `after`，指定工具的最后一次调用也必须在该工具最后报错的后续轮次成功。上例中，同轮发出两次查询或先成功后超时都无法严格通过。独立的并行调用不需要声明依赖。
+
+恢复题须在 `strict.calls` 中声明预期错误和成功结果。`recovery.min_calls` 默认为 2，不能小于 2 或超过该工具的期望调用次数。`changed_arguments` 为 `true` 时，最终重试的参数必须与最后一次报错时的参数不同。缺少模型轮次信息的通道不参与依赖轮次的严格判定。
+
+答案条件按可复现的字面事实检查。ASCII 单词和编号忽略大小写，要求完整边界，词间可有多个空白。中文短语继续忽略空白。数值按完整数字比较，识别 Unicode 负号、千位逗号和科学计数法。例如 `−29`、`29e1` 和 `Q29` 都不能满足 `29`。严格匹配的工具参数和返回值逐层区分 JSON 布尔值与数字，`true` 不能代替人数 `1`。
+
+`rel_003` 同时检查邮件格式用语、交货主题和请求措辞。`rel_006` 同时要求收件人线索和询问或索取信息的表达。单独出现 `to` 无法证明询问过收件人。这些条件用于核对可见措辞，仍可能遗漏同义表达或误读语境。
+
+旧七维分和满分率采用原有口径。未配置严格条件的题目不计入严格通过率。参见 [公开轨迹复算](STRICT_SCORING.md)。
 
 ## Authoring rules
 

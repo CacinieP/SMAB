@@ -151,6 +151,8 @@ JSON 保存完整调用轨迹、工具输出、停止原因、endpoint usage 与
 
 overall 是该案例声明的维度均值，范围 0–1。`success` 只在所有受测维度满分时为真，因此它比宽松的平均分更能暴露长链条中的单点断裂。
 
+**严格任务通过率**。报告保留 `legacy-v0.2.0` 七维分和满分率，另列 `strict-v1` 的 `summary.strict.task_success_rate`。例如 `recover_001` 必须先收到超时，再在后续轮次重试成功。同轮发出两次请求、先成功后超时都会使 `score.strict.success` 为假，即使旧口径仍给满分。可用 `smab rescore <轨迹文件>` [并列复算两份公开记录](docs/STRICT_SCORING.md)。
+
 如果每步独立正确率为 `p`，长度为 `h` 的整条轨迹上限约为 `p^h`。所以请重点看 `by_horizon`，不要只比较单步 selection accuracy。
 
 ## Kaggle 排行榜与指标口径

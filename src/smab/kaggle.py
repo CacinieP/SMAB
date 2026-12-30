@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .models import BenchmarkCase, ToolCall
+from .perturb import perturb_tools
 from .runner import RunConfig, aggregate_runs, summarize_results, write_run
-from .scoring import score_case
+from .scoring import score_case, score_strict_case
 from .simulator import ToolSimulator, tool_result_content
 
 CHANNEL = "kbench-native-v2"
@@ -72,7 +73,8 @@ def build_tool(spec: dict[str, Any], invoke: Callable) -> Callable:
 
 def run_episode(llm: Any, case: BenchmarkCase, chat: Callable[..., AbstractContextManager],
                 *, seed: int = 0, repeat_index: int = 1) -> dict[str, Any]:
-    simulator = ToolSimulator(case.tool_behaviors, {})
+    exposed = perturb_tools(case.tools, "original", seed)
+    simulator = ToolSimulator(case.tool_behaviors, exposed.exposed_to_canonical)
     trace = []
     started = time.perf_counter()
 
@@ -82,7 +84,7 @@ def run_episode(llm: Any, case: BenchmarkCase, chat: Callable[..., AbstractConte
         trace.append(event)
         return tool_result_content(event)
 
-    tools = [build_tool(spec, invoke) for spec in case.tools]
+    tools = [build_tool(spec, invoke) for spec in exposed.tools]
     final = None
     stop_reason = "completed"
     proxy_logger = logging.getLogger("kaggle_benchmarks.actors.proxy_openai")
@@ -104,13 +106,19 @@ def run_episode(llm: Any, case: BenchmarkCase, chat: Callable[..., AbstractConte
             proxy_logger.removeHandler(guard)
     if final is not None and not isinstance(final, str):
         raise TypeError("Kaggle prompt() must return text or None")
+    score = score_case(case, trace, final, stop_reason)
+    strict = score_strict_case(
+        case, trace, final, stop_reason, exposed.exposed_to_canonical, has_model_turns=False
+    )
+    if strict is not None:
+        score["strict"] = strict
     return {
         "id": case.id, "category": case.category, "split": case.split,
         "tags": case.tags, "prompt": case.prompt,
         "expected_calls": len(case.expected.get("calls", [])),
         "schema_variant": "original", "trace": [event.to_dict() for event in trace],
         "final_response": final, "stop_reason": stop_reason,
-        "score": score_case(case, trace, final, stop_reason),
+        "score": score,
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
     }
 

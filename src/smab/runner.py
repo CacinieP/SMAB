@@ -13,7 +13,7 @@ from typing import Any
 from .adapters import AdapterError, ModelAdapter
 from .models import BenchmarkCase, TraceEvent
 from .perturb import perturb_tools
-from .scoring import score_case
+from .scoring import STRICT_SCORING_VERSION, score_case, score_strict_case
 from .simulator import ToolSimulator, tool_result_content
 
 
@@ -112,6 +112,11 @@ class BenchmarkRunner:
                 )
 
         score = score_case(case, trace, final_response, stop_reason)
+        strict = score_strict_case(
+            case, trace, final_response, stop_reason, perturbed.exposed_to_canonical
+        )
+        if strict is not None:
+            score["strict"] = strict
         return {
             "id": case.id,
             "category": case.category,
@@ -143,7 +148,7 @@ def summarize_results(results: list[dict[str, Any]]) -> dict[str, Any]:
         horizon_scores[horizon].append(result["score"]["overall"])
         for name, score in result["score"]["dimensions"].items():
             dimension_scores[name].append(score)
-    return {
+    summary = {
         "overall": round(sum(item["score"]["overall"] for item in results) / len(results), 4)
         if results
         else 0.0,
@@ -167,6 +172,23 @@ def summarize_results(results: list[dict[str, Any]]) -> dict[str, Any]:
             sorted(CounterLike(result["stop_reason"] for result in results).items())
         ),
     }
+    strict = summarize_strict_scores(results)
+    if strict is not None:
+        summary["strict"] = strict
+    return summary
+
+
+def summarize_strict_scores(results: list[dict[str, Any]]) -> dict[str, Any] | None:
+    scores = [result["score"]["strict"] for result in results if "strict" in result["score"]]
+    if not scores:
+        return None
+    passed = sum(score["success"] for score in scores)
+    return {
+        "version": STRICT_SCORING_VERSION,
+        "checked_cases": len(scores),
+        "passed_cases": passed,
+        "task_success_rate": round(passed / len(scores), 4),
+    }
 
 
 def write_run(result: dict[str, Any], path: str | Path) -> None:
@@ -182,7 +204,7 @@ def aggregate_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
     first = runs[0]["run"]
     overall = [item["summary"]["overall"] for item in runs]
     perfect = [item["summary"]["case_success_rate"] for item in runs]
-    return {
+    aggregated = {
         "suite": {
             "model": first["model"], "tool_format": first["tool_format"],
             "schema_variant": first["schema_variant"], "case_count": first["case_count"],
@@ -199,6 +221,10 @@ def aggregate_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "runs": runs,
     }
+    strict = summarize_strict_scores([result for run in runs for result in run.get("results", [])])
+    if strict is not None:
+        aggregated["summary"]["strict"] = strict
+    return aggregated
 
 
 def _pass_at_k(runs: list[dict[str, Any]], k: int) -> float:

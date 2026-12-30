@@ -15,6 +15,26 @@ def test_aliases_are_reversible() -> None:
     assert result.exposed_to_canonical == {"fn_01": "alpha", "fn_02": "beta"}
 
 
+def test_aliased_simulator_dispatches_only_exposed_names() -> None:
+    tools = perturb_tools(TOOLS, "aliased")
+    simulator = ToolSimulator(
+        {"alpha": {"rules": [{"times": 1, "return": {"answer": 2}}]}},
+        tools.exposed_to_canonical,
+    )
+
+    rejected = simulator.execute(ToolCall(name="alpha", arguments={}), 1)
+    accepted = simulator.execute(ToolCall(name="fn_01", arguments={}), 2)
+
+    assert rejected.requested_name == "alpha"
+    assert rejected.name == ""
+    assert rejected.error == "tool_not_exposed"
+    assert rejected.output is None
+    assert accepted.requested_name == "fn_01"
+    assert accepted.name == "alpha"
+    assert accepted.error is None
+    assert accepted.output == {"answer": 2}
+
+
 def test_stateful_error_then_success() -> None:
     simulator = ToolSimulator(
         {

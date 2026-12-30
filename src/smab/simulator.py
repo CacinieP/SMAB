@@ -7,6 +7,9 @@ from typing import Any
 from .models import ToolCall, TraceEvent
 
 
+TOOL_NOT_EXPOSED = "tool_not_exposed"
+
+
 class ToolSimulator:
     def __init__(self, behaviors: dict[str, Any], exposed_to_canonical: dict[str, str]) -> None:
         self.behaviors = copy.deepcopy(behaviors)
@@ -14,7 +17,16 @@ class ToolSimulator:
         self.rule_uses: dict[tuple[str, int], int] = {}
 
     def execute(self, call: ToolCall, turn: int) -> TraceEvent:
-        canonical = self.exposed_to_canonical.get(call.name, call.name)
+        canonical = self.exposed_to_canonical.get(call.name)
+        if canonical is None:
+            return TraceEvent(
+                turn=turn,
+                requested_name=call.name,
+                name="",
+                arguments=call.arguments,
+                error=TOOL_NOT_EXPOSED,
+                parse_error=call.parse_error,
+            )
         if call.parse_error:
             return TraceEvent(
                 turn=turn,

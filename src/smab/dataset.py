@@ -106,7 +106,10 @@ def _validate_case_dict(data: Any, catalog: dict[str, Any], path: Path, line_num
     if not behavior_tools.issubset(set(data["tools"])):
         unknown = ", ".join(sorted(behavior_tools - set(data["tools"])))
         raise DatasetError(f"{prefix}: behaviors defined for unavailable tools: {unknown}")
-    expected_calls = data.get("expected", {}).get("calls", [])
+    expected = data["expected"]
+    if not isinstance(expected, dict):
+        raise DatasetError(f"{prefix}: expected must be an object")
+    expected_calls = expected.get("calls", [])
     if not isinstance(expected_calls, list):
         raise DatasetError(f"{prefix}: expected.calls must be a list")
     expected_tools = {
@@ -115,3 +118,61 @@ def _validate_case_dict(data: Any, catalog: dict[str, Any], path: Path, line_num
     if not expected_tools.issubset(set(data["tools"])):
         unknown = ", ".join(sorted(expected_tools - set(data["tools"])))
         raise DatasetError(f"{prefix}: expected calls unavailable tools: {unknown}")
+    if "strict" in expected:
+        _validate_strict(expected, expected_calls, prefix)
+
+
+def _validate_strict(expected: dict[str, Any], calls: list[Any], prefix: str) -> None:
+    strict = expected["strict"]
+    if not isinstance(strict, dict) or set(strict) - {"calls", "final_contains", "final_contains_any"}:
+        raise DatasetError(f"{prefix}: expected.strict must use calls, final_contains or final_contains_any")
+    required = strict.get("final_contains", expected.get("final_contains", []))
+    alternatives = strict.get("final_contains_any", expected.get("final_contains_any", []))
+    if not _is_fact_list(required) or not isinstance(alternatives, list):
+        raise DatasetError(f"{prefix}: strict final-answer facts must be non-empty strings")
+    if not _is_fact_list(alternatives) and not all(
+        _is_fact_list(group) and group for group in alternatives
+    ):
+        raise DatasetError(f"{prefix}: strict answer alternatives must be non-empty groups of strings")
+    if not required and not alternatives:
+        raise DatasetError(f"{prefix}: strict scoring requires at least one final-answer fact")
+
+    if not all(
+        isinstance(call, dict) and isinstance(call.get("tool"), str) and call["tool"]
+        and isinstance(call.get("arguments", {}), dict)
+        and call.get("match", "subset") in ("subset", "exact")
+        for call in calls
+    ):
+        raise DatasetError(f"{prefix}: strict scoring requires well-formed expected.calls")
+    rules = strict.get("calls", [{} for _ in calls])
+    if not isinstance(rules, list) or len(rules) != len(calls):
+        raise DatasetError(f"{prefix}: expected.strict.calls must have one rule per expected call")
+    for index, rule in enumerate(rules):
+        location = f"{prefix}: expected.strict.calls[{index}]"
+        if not isinstance(rule, dict) or set(rule) - {"output", "error", "after"}:
+            raise DatasetError(f"{location} must use output, error or after")
+        if "error" in rule and (
+            not isinstance(rule["error"], str) or not rule["error"].strip() or "output" in rule
+        ):
+            raise DatasetError(f"{location} requires either an output or a non-empty error")
+        dependencies = rule.get("after", [])
+        if not isinstance(dependencies, list) or not all(
+            type(parent) is int and 0 <= parent < index for parent in dependencies
+        ):
+            raise DatasetError(f"{location}.after must refer to earlier expected call indices")
+    if "recovery" in expected:
+        recovery = expected["recovery"]
+        if not isinstance(recovery, dict) or not isinstance(recovery.get("tool"), str):
+            raise DatasetError(f"{prefix}: strict recovery requires a tool")
+        attempts = [rule for call, rule in zip(calls, rules) if call["tool"] == recovery["tool"]]
+        minimum = recovery.get("min_calls", 2)
+        if type(minimum) is not int or not 2 <= minimum <= len(attempts):
+            raise DatasetError(f"{prefix}: recovery.min_calls must be between 2 and the tool's call count")
+        if not isinstance(recovery.get("changed_arguments", False), bool):
+            raise DatasetError(f"{prefix}: recovery.changed_arguments must be a boolean")
+        if not any("error" in rule for rule in attempts) or all("error" in rule for rule in attempts):
+            raise DatasetError(f"{prefix}: strict recovery requires an expected error and a success")
+
+
+def _is_fact_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(fact, str) and fact.strip() for fact in value)
