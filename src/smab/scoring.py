@@ -96,6 +96,7 @@ def _score_arguments(
 def _score_planning(
     case: BenchmarkCase, trace: list[TraceEvent], final_response: str | None, stop_reason: str
 ) -> float:
+    """Score tool ordering as subsequence recall; extra calls are handled by selection/stopping."""
     actual = [event.name for event in trace]
     alternatives = case.expected.get("sequence_any_of")
     if alternatives:
@@ -128,16 +129,35 @@ def _score_recovery(
     spec = case.expected.get("recovery", {})
     tool = spec.get("tool")
     if not tool:
+        stop_after_error = case.expected.get("stop_after_error")
+        if stop_after_error:
+            return float(_stop_after_error_ok(trace, stop_after_error))
         return 1.0
     events = [event for event in trace if event.name == tool]
+    error_indices = [index for index, event in enumerate(events) if event.error is not None]
+    last_error = events[error_indices[-1]] if error_indices else None
+    later_successes = (
+        [
+            event
+            for event in events[error_indices[-1] + 1 :]
+            if event.error is None and event.turn > last_error.turn
+        ]
+        if last_error is not None
+        else []
+    )
     checks = [
-        any(event.error is not None for event in events),
-        any(event.error is None for event in events),
+        last_error is not None,
+        bool(later_successes),
         len(events) >= int(spec.get("min_calls", 2)),
     ]
     if spec.get("changed_arguments"):
-        serialized = {repr(sorted(event.arguments.items())) for event in events}
-        checks.append(len(serialized) >= 2)
+        checks.append(
+            last_error is not None
+            and any(
+                not _json_equal(event.arguments, last_error.arguments)
+                for event in later_successes
+            )
+        )
     return sum(checks) / len(checks)
 
 
@@ -153,12 +173,20 @@ def _score_stopping(
         checks.append(not any(event.name in forbidden for event in trace))
     stop_after_error = case.expected.get("stop_after_error")
     if stop_after_error:
-        events = [event for event in trace if event.name == stop_after_error]
-        checks.append(len(events) == 1 and events[0].error is not None)
+        checks.append(_stop_after_error_ok(trace, stop_after_error))
     return sum(checks) / len(checks)
 
 
+def _stop_after_error_ok(trace: list[TraceEvent], tool_name: str) -> bool:
+    matches = [index for index, event in enumerate(trace) if event.name == tool_name]
+    if len(matches) != 1:
+        return False
+    error_index = matches[0]
+    return trace[error_index].error is not None and error_index == len(trace) - 1
+
+
 def _lcs_ratio(expected: list[str], actual: list[str]) -> float:
+    """Return LCS subsequence recall against the expected sequence length."""
     if not expected:
         return 1.0
     table = [0] * (len(actual) + 1)
@@ -192,4 +220,23 @@ def _value_equal(expected: Any, actual: Any) -> bool:
         return float(expected) == float(actual)
     if isinstance(expected, str) and isinstance(actual, str):
         return _normalize(expected) == _normalize(actual)
+    return expected == actual
+
+
+def _json_equal(expected: Any, actual: Any) -> bool:
+    """Compare JSON values while keeping booleans distinct from numbers."""
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return expected is actual
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and expected.keys() == actual.keys()
+            and all(_json_equal(value, actual[key]) for key, value in expected.items())
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(expected) == len(actual)
+            and all(_json_equal(left, right) for left, right in zip(expected, actual))
+        )
     return expected == actual
